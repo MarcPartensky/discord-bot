@@ -152,7 +152,7 @@ pysocks==1.7.1
     # via
     #   torrequest
     #   urllib3
-python-dotenv==1.0.1
+python-dotenv==1.2.2
     # via discord-bot (pyproject.toml)
 python-utils==3.8.2
     # via progressbar2
