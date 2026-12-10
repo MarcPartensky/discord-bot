@@ -34,7 +34,13 @@ dependencies = [
     "colorama",
     "groq==0.9.0",
     "websockets==12.0",
-    "py-cord[voice]==2.5.0",
+    # Discord voice is end-to-end encrypted (DAVE) since 2026: py-cord 2.5
+    # cannot even join a channel, and reception only exists in PR #3202.
+    "py-cord[voice]",
+    "davey<0.2",
+    # audioop was removed from the stdlib in 3.13; the shim keeps the voice
+    # bridge working if the runtime interpreter moves past 3.12.
+    "audioop-lts; python_version >= '3.13'",
     "psycopg2-binary",
     # "psycopg2",
     "aiofiles>=24.1.0",
@@ -54,3 +60,9 @@ packages = ["discord_bot"]
 dev-dependencies = [
     "pyright>=1.1.380",
 ]
+
+# py-cord only ships DAVE voice encryption from 2.8 on, and only the PR #3202
+# branch can decrypt incoming audio, so the git rev stays pinned until a
+# release contains it.
+[tool.uv.sources]
+py-cord = { git = "https://github.com/Pycord-Development/pycord", rev = "refs/pull/3202/head" }

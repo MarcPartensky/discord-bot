@@ -32,6 +32,8 @@
         runtimeInputs = [
           python
           pkgs.uv
+          # uv fetches the py-cord DAVE branch from git at sync time.
+          pkgs.git
           pkgs.ffmpeg
           pkgs.chromedriver
           pkgs.chromium
