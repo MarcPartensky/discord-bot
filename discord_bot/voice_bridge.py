@@ -38,6 +38,17 @@ import discord
 logger = logging.getLogger(__name__)
 
 VOICE_URL = os.environ.get("HERMES_VOICE_URL", "http://127.0.0.1:8999/turn")
+VOICE_BASE = VOICE_URL.rsplit("/", 1)[0]
+# The voice app is a Sablier deployment: it is scaled to zero when nobody uses
+# it, and a request for its public host through the front (services/sablier,
+# loopback port 9080) both wakes it and renews its five minute session. Direct
+# calls to VOICE_URL do not count, hence the wake and the periodic ping.
+WAKE_URL = os.environ.get("HERMES_VOICE_WAKE_URL", "http://127.0.0.1:9080/")
+WAKE_HOST = os.environ.get(
+    "HERMES_VOICE_WAKE_HOST", "voice-cascade.marcpartensky.com"
+)
+KEEPALIVE_S = float(os.environ.get("HERMES_VOICE_KEEPALIVE_S", "180"))
+READY_TIMEOUT_S = float(os.environ.get("HERMES_VOICE_READY_TIMEOUT_S", "120"))
 # One utterance ends after this much trailing silence...
 SILENCE_MS = int(os.environ.get("HERMES_VOICE_SILENCE_MS", "700"))
 # ...is dropped below this much actual speech...
@@ -54,6 +65,30 @@ DISCORD_CHANNELS = 2
 FRAME_MS = 20
 FRAME_BYTES = DISCORD_RATE * DISCORD_CHANNELS * 2 * FRAME_MS // 1000  # 3840
 PREROLL_FRAMES = 10  # 200 ms kept before the first voiced frame
+
+
+def _get(url: str, host: str | None = None, timeout: float = 5.0) -> bytes:
+    """Small blocking GET, used for the health check and the wake ping."""
+    headers = {"Host": host} if host else {}
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read(4096)
+
+
+def voice_ready() -> bool:
+    """True when the app itself answers /healthz (the front answers HTML)."""
+    try:
+        return b"ok" in _get(VOICE_BASE + "/healthz", timeout=3)
+    except Exception:
+        return False
+
+
+def wake_voice() -> None:
+    """Ask the Sablier front for the app: it scales the pod up and proxies."""
+    try:
+        _get(WAKE_URL, host=WAKE_HOST, timeout=20)
+    except Exception:
+        logger.debug("voice: wake request failed", exc_info=True)
 
 
 def wav_16k_mono(pcm_48k_stereo: bytes) -> bytes:
@@ -263,6 +298,8 @@ class VoiceBridge:
             self._loop.create_task(self._turn_worker()),
             self._loop.create_task(self._event_worker()),
             self._loop.create_task(self._idle_watch()),
+            self._loop.create_task(self._prewarm()),
+            self._loop.create_task(self._keepalive()),
         ]
         logger.info("voice: bridge attached to %s", self.vc.channel)
 
@@ -304,6 +341,36 @@ class VoiceBridge:
             if self._sink is not None:
                 self._sink.flush_idle()
 
+    async def _prewarm(self):
+        """Sablier keeps the app asleep: wake it as soon as we join a channel."""
+        if await asyncio.to_thread(voice_ready):
+            return
+        logger.info("voice: app asleep, waking it")
+        await asyncio.to_thread(wake_voice)
+
+    async def _keepalive(self):
+        """Renew the Sablier session so the app survives a whole conversation."""
+        while not self._stopped:
+            await asyncio.sleep(KEEPALIVE_S)
+            if await asyncio.to_thread(voice_ready):
+                await asyncio.to_thread(wake_voice)
+            else:
+                logger.info("voice: app went to sleep, waking it")
+                await asyncio.to_thread(wake_voice)
+
+    async def _ensure_ready(self) -> bool:
+        """Wake the app if it is asleep and wait until it answers /healthz."""
+        if await asyncio.to_thread(voice_ready):
+            return True
+        await self._say_text("> Waking the voice app up, one moment...")
+        await asyncio.to_thread(wake_voice)
+        deadline = time.monotonic() + READY_TIMEOUT_S
+        while time.monotonic() < deadline:
+            await asyncio.sleep(2)
+            if await asyncio.to_thread(voice_ready):
+                return True
+        return False
+
     async def _turn_worker(self):
         while not self._stopped:
             user_id, wav = await self._utterances.get()
@@ -321,6 +388,11 @@ class VoiceBridge:
         if self.vc.is_connected() and self.vc.is_playing():
             self.vc.stop()  # a new turn interrupts the previous answer
         logger.info("voice: turn from %s (%d bytes)", name, len(wav))
+        if not await self._ensure_ready():
+            await self._say_text(
+                "> The voice app did not come back; check `hermes-voice` on tower."
+            )
+            return
         await asyncio.to_thread(self._post_turn, wav, name)
 
     def _post_turn(self, wav, name):
