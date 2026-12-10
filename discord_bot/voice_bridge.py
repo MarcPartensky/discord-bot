@@ -137,6 +137,15 @@ class VoiceSink(discord.sinks.Sink):
     ``on_utterance(user_id, wav_bytes)`` is called from that same thread.
     """
 
+    # py-cord's sink event router (the DAVE reception branch, PR #3202) asks
+    # the sink for these two members but its own ``Sink`` base class does not
+    # define them, so ``start_recording`` raises AttributeError before a single
+    # packet arrives. This sink has no event listeners and no children.
+    __sink_listeners__: list = []
+
+    def walk_children(self):
+        return ()
+
     def __init__(self, on_utterance, allowed=None):
         super().__init__(filters=None)
         self.on_utterance = on_utterance
