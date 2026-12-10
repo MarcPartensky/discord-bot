@@ -48,6 +48,27 @@ class VoiceChannel(commands.Cog):
     # --- voice state events ----------------------------------------------
 
     @commands.Cog.listener()
+    async def on_ready(self):
+        """Re-attach after a restart to whoever is already in a channel.
+
+        ``on_voice_state_update`` only fires when someone moves, so a bot
+        restart used to leave a lone role holder in a channel with no bridge
+        until they left and came back.
+        """
+        for guild in self.bot.guilds:
+            for channel in guild.voice_channels:
+                members = [
+                    m for m in channel.members
+                    if not m.bot and self._member_has_role(m)
+                ]
+                if len(members) != 1:
+                    continue
+                logger.info("Rejoin voice channel after start: %s", channel.name)
+                await self._connect_to_voice(channel)
+                await self._start_bridge(channel, self._default_text_channel(channel))
+                break
+
+    @commands.Cog.listener()
     async def on_voice_state_update(
         self,
         member: discord.Member,
